@@ -393,6 +393,7 @@ class CADM_Scene(PropertyGroup):
     part_counter: IntProperty(default=0)
     active_part: IntProperty(update=_upd_active_part)
     mass_report: StringProperty()
+    last_export: StringProperty()
 
     # sketching
     sketch_uid: IntProperty(description="Sketch being edited (0 = none)")

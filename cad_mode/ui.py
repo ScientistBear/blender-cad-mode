@@ -87,6 +87,7 @@ def draw_toolbar(layout, context):
     _btn(row, "cadm.add_feature", KIND_ICON['COUPON'], "Coupon", labels, kind='COUPON')
     _btn(row, "cadm.mass_props", 'PHYSICS', "Mass", labels)
     _btn(row, "cadm.export_stl", 'EXPORT', "STL", labels)
+    _btn(row, "cadm.open_in_orca", 'PLAY', "Orca", key)
     layout.separator_spacer()
     fits = regen.active_fits(context.scene)
     layout.popover("CADM_PT_print_popover", text=f"{fits['name'].split(' (')[0]} · {sc.material}",
@@ -186,6 +187,7 @@ def draw_context_menu(layout, context):
         layout.operator("object.hide_view_set", text="Isolate Selected", icon='HIDE_OFF').unselected = True
     layout.operator("object.hide_view_clear", text="Show All", icon='HIDE_OFF')
     layout.operator("cadm.export_stl", text="Export STL…", icon='EXPORT')
+    layout.operator("cadm.open_in_orca", icon='PLAY')
     layout.separator()
     layout.operator("cadm.toggle_mode", text="Leave CAD Mode", icon='LOOP_BACK')
 
@@ -254,7 +256,9 @@ class CADM_MT_analyze(Menu):
         layout.operator("cadm.mass_props", icon='PHYSICS')
         layout.operator("wm.tool_set_by_id", text="Measure Tool", icon='DRIVER_DISTANCE').name = "builtin.measure"
         layout.separator()
+        layout.operator("cadm.open_in_orca", icon='PLAY')
         layout.operator("cadm.export_stl", icon='EXPORT')
+        layout.operator("cadm.export_3mf", icon='EXPORT')
         layout.operator("cadm.set_units_mm", icon='DRIVER_DISTANCE')
         layout.separator()
         layout.operator("cadm.toggle_mode", text="Leave CAD Mode", icon='LOOP_BACK')
@@ -885,8 +889,9 @@ class CADM_PT_parts(_CADPanel, Panel):
         sc = context.scene.cadm
         layout.template_list("CADM_UL_parts", "", bpy.data, "objects", sc, "active_part", rows=4)
         row = layout.row(align=True)
-        row.operator("cadm.mass_props", icon='PHYSICS')
-        row.operator("cadm.export_stl", text="Export STL", icon='EXPORT')
+        row.operator("cadm.mass_props", text="Mass", icon='PHYSICS')
+        row.operator("cadm.export_stl", text="STL", icon='EXPORT')
+        row.operator("cadm.open_in_orca", text="Orca", icon='PLAY')
         if sc.mass_report:
             box = layout.box()
             for line in sc.mass_report.split("\n"):

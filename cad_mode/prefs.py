@@ -28,6 +28,19 @@ class CADM_CustomPrinter(PropertyGroup):
     tap_adjust: FloatProperty(name="Self-Tap Adjust", default=0.1, precision=3)
 
 
+_FOUND = [0.0, ""]
+
+
+def _found_orca():
+    """What Open in Orca Slicer would start, looked up at most every few seconds
+    (the preferences redraw often and the search reads folders)."""
+    import time
+    if time.monotonic() - _FOUND[0] > 5.0:
+        from . import slicer
+        _FOUND[:] = [time.monotonic(), slicer.describe(slicer.find_orca())]
+    return _FOUND[1]
+
+
 class CADM_Prefs(AddonPreferences):
     bl_idname = __package__
 
@@ -42,6 +55,12 @@ class CADM_Prefs(AddonPreferences):
     cad_edges: BoolProperty(name="Show sharp edges (CAD look)", default=True,
                             description="Draw part outlines and sharp edges while in CAD Mode")
     custom_printers: CollectionProperty(type=CADM_CustomPrinter)
+    orca_path: StringProperty(name="Orca Slicer", subtype='FILE_PATH',
+                              description="The Orca Slicer program (orca-slicer.exe, OrcaSlicer.app or an AppImage). "
+                                          "Leave empty to find it automatically")
+    export_dir: StringProperty(name="Export folder", subtype='DIR_PATH',
+                               description="Where Open in Orca Slicer saves the 3MF. Empty: next to the .blend file, "
+                                           "or Documents/CAD Mode while the file isn't saved")
 
     def draw(self, context):
         col = self.layout.column()
@@ -50,6 +69,14 @@ class CADM_Prefs(AddonPreferences):
         col.prop(self, "toolbar_labels")
         col.prop(self, "auto_mm")
         col.prop(self, "cad_edges")
+        col.separator()
+        col.label(text="Slicer:")
+        col.prop(self, "orca_path")
+        if not self.orca_path:
+            row = col.row()
+            row.active = False
+            row.label(text="Found: " + _found_orca(), icon='BLANK1')
+        col.prop(self, "export_dir")
         col.separator()
         col.label(text="Calibrated printers (per-side clearance in mm):")
         for i, c in enumerate(self.custom_printers):

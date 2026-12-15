@@ -641,7 +641,118 @@ def s_regions():
     return seq
 
 
-SCENARIOS = {'regions': s_regions, 'context': s_context, 'clicks': s_clicks, 'menu': s_menu, 'menu_obj': s_menu_obj, 'flow': s_flow, 'dialog': s_dialog,
+FAKE_ORCA = """#!/bin/sh
+# Stands in for orca-slicer: records how CAD Mode started it, then runs the real Orca
+# (Flathub) on X11 with scratch settings, never the user's own Orca settings.
+{ echo "ARGS $*"; echo "LD_PRELOAD=${LD_PRELOAD-unset} PYTHONPATH=${PYTHONPATH-unset}"; } > "@D@/launched.txt"
+exec flatpak run --filesystem="@D@" --socket=x11 --nosocket=wayland --env=GDK_BACKEND=x11 \\
+  --env=SSL_CERT_FILE=/etc/pki/tls/certs/ca-bundle.crt com.orcaslicer.OrcaSlicer --datadir "@D@/dd" "$@"
+"""
+
+
+def s_orca():
+    """Open in Orca Slicer from the real UI.  Needs CADM_TEST_DIR (a scratch folder) and
+    the Orca Flatpak.  Note: any `flatpak run` creates ~/.var/app/com.orcaslicer.OrcaSlicer;
+    remove it afterwards if the user had never run Orca."""
+    import subprocess
+    from pathlib import Path
+    D = os.environ["CADM_TEST_DIR"]
+    os.makedirs(os.path.join(D, "dd"), exist_ok=True)
+    with open(os.path.join(D, "fake-orca.sh"), "w") as fh:
+        fh.write(FAKE_ORCA.replace("@D@", D))
+    os.chmod(os.path.join(D, "fake-orca.sh"), 0o755)
+    st = {}
+
+    def instances():
+        out = subprocess.run(["flatpak", "ps", "--columns=instance,application"], capture_output=True, text=True).stdout
+        return {ln.split()[0] for ln in out.splitlines() if "OrcaSlicer" in ln}
+
+    def a():
+        clear_scene()
+        with bpy.context.temp_override(**ov()):
+            bpy.ops.cadm.switch_mode(mode='CAD')
+        feat('PRIMITIVE', prim='BOX', size3=(60, 40, 8))
+        h = feat('HOLE', fastener="M4x10")
+        for x in (-20, 20):
+            p = h.points.add()
+            p.co, p.no = (x, 0, 8), (0, 0, 1)
+        feat('FILLET', edge_rule='ALL', radius=1.0)
+        feat('PRIMITIVE', prim='CYLINDER', radius=8.0, height=20.0, location=(55, 0, 0), operation='NEW')
+        sub("regen").regenerate(bpy.context.scene)
+        cops = sub("ops")
+        print("ORCA AUTO-DETECT:", sub("slicer").describe(sub("slicer").find_orca()))
+        print("ADDON KEYS:", [a.module for a in bpy.context.preferences.addons if "cad" in a.module])
+        p = sub("prefs").get_prefs()
+        if p is None:
+            # --addons with --factory-startup loads the module without a preferences entry
+            a_ = bpy.context.preferences.addons.new()
+            a_.module = "bl_ext.user_default.cad_mode"
+            p = sub("prefs").get_prefs()
+        print("PREFS FOUND:", p is not None)
+        if p is not None:
+            print("PREF DEFAULTS: orca", repr(p.orca_path), "folder", repr(p.export_dir),
+                  "-> folder", cops.slicer_folder())
+        if p is not None:
+            p.orca_path = os.path.join(D, "fake-orca.sh")
+            p.export_dir = os.path.join(D, "out")
+        # never the real Orca or the real Documents folder, whatever the prefs do
+        fake = os.path.join(D, "fake-orca.sh")
+        real_cmd, real_folder = cops.orca_command, cops.slicer_folder
+        st['cmd'] = real_cmd()
+        st['folder'] = real_folder()
+        cops.orca_command = lambda: real_cmd() if real_cmd() == [fake] else [fake]
+        cops.slicer_folder = lambda: real_folder() if str(real_folder()).startswith(D) else Path(D) / "out"
+        print("PREFS USED: orca", st['cmd'], "folder", st['folder'])
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        nice_view(170)
+        mv((0, -30, 0))
+
+    def b():
+        with bpy.context.temp_override(**ov()):
+            bpy.ops.wm.call_menu(name="VIEW3D_MT_object_context_menu")
+
+    def c():
+        shot("22_orca_menu")
+        key('ESC')
+
+    def d():
+        st['before'] = instances()
+        with bpy.context.temp_override(**ov()):
+            print("OPEN IN ORCA:", bpy.ops.cadm.open_in_orca())
+        print("LAST EXPORT:", bpy.context.scene.cadm.last_export)
+
+    def e():
+        shot("23_orca_sent")
+
+    def f():
+        print("LAUNCHED:", open(os.path.join(D, "launched.txt")).read().strip().replace("\n", " | "))
+        r = subprocess.run(["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "xshot.py"),
+                            os.path.join(D, "orca_gui.png")],
+                           capture_output=True, text=True)
+        print("XSHOT:", r.stdout.strip(), r.stderr.strip()[-300:])
+
+    def p1():
+        with bpy.context.temp_override(**ov()):
+            bpy.ops.preferences.addon_show(module="bl_ext.user_default.cad_mode")
+
+    def p2():
+        for w in bpy.context.window_manager.windows:
+            if w.screen.areas[0].type == 'PREFERENCES':
+                with bpy.context.temp_override(window=w):
+                    bpy.ops.screen.screenshot(filepath=os.path.join(OUT, "24_orca_prefs.png"))
+                print("SHOT prefs")
+
+    def g():
+        new = instances() - st.get('before', set())
+        for inst in new:
+            subprocess.run(["flatpak", "kill", inst])
+        print("KILLED ORCA INSTANCES:", len(new))
+
+    return [(2.0, a), (1.0, b), (1.0, c), (0.6, d), (1.5, e), (35.0, f), (1.0, g), (0.5, p1), (1.5, p2)]
+
+
+SCENARIOS = {'orca': s_orca, 'regions': s_regions, 'context': s_context, 'clicks': s_clicks, 'menu': s_menu, 'menu_obj': s_menu_obj, 'flow': s_flow, 'dialog': s_dialog,
              'coupon': s_print_panel}
 
 

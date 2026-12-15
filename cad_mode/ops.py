@@ -1,7 +1,10 @@
 """Feature operators: add / edit / reorder features, holes, analysis, export."""
 
 import math
+import os
+import sys
 import time
+from pathlib import Path
 
 import bmesh
 import bpy
@@ -9,7 +12,7 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator
 from bpy_extras.io_utils import ExportHelper
 
-from . import fasteners, mode, ops_sketch, printers, regen, units
+from . import fasteners, mode, ops_sketch, prefs, printers, regen, slicer, units
 from .props import FEATURE_KINDS, KIND_LABEL
 
 BODY_KINDS = {'EXTRUDE', 'REVOLVE', 'LOFT', 'SWEEP', 'HOLE', 'PRIMITIVE'}
@@ -622,6 +625,109 @@ class CADM_OT_export_stl(Operator, ExportHelper):
         return {'FINISHED'}
 
 
+def _print_parts(context):
+    return _sel_parts(context) or [o for o in _body_parts(context.scene) if o.visible_get()]
+
+
+def _addon_version():
+    try:
+        import addon_utils
+        v = addon_utils.module_bl_info(sys.modules[__package__]).get("version", ())
+        return ".".join(str(n) for n in v)
+    except (KeyError, AttributeError, TypeError):
+        return ""
+
+
+def _print_meshes(op, context):
+    parts = _print_parts(context)
+    if not parts:
+        op.report({'WARNING'}, "No printable parts")
+        return None, None
+    meshes = slicer.part_meshes(parts, context.evaluated_depsgraph_get(), units.mm_per_unit(context.scene))
+    if not meshes:
+        op.report({'WARNING'}, "The parts have no faces to print")
+        return None, None
+    return parts, meshes
+
+
+def slicer_folder():
+    folder = prefs.pref("export_dir", "")
+    if folder:
+        return Path(bpy.path.abspath(folder))
+    if bpy.data.filepath:
+        return Path(bpy.data.filepath).parent
+    return slicer.documents_dir() / "CAD Mode"
+
+
+def orca_command():
+    custom = prefs.pref("orca_path", "")
+    return slicer.find_orca(bpy.path.abspath(custom) if custom else "")
+
+
+class CADM_OT_open_in_orca(Operator):
+    bl_idname = "cadm.open_in_orca"
+    bl_label = "Open in Orca Slicer"
+    bl_description = ("Save the selected parts (or all printable parts) as a 3MF in millimetres, "
+                      "next to the .blend file, and open it in Orca Slicer")
+
+    def execute(self, context):
+        parts, meshes = _print_meshes(self, context)
+        if not meshes:
+            return {'CANCELLED'}
+        if bpy.data.filepath:
+            stem = Path(bpy.data.filepath).stem
+        else:
+            stem = parts[0].name if len(parts) == 1 else context.scene.name
+        path = slicer.export_path(slicer_folder(), stem)
+        try:
+            spread = slicer.write_3mf(path, meshes, _addon_version())
+        except OSError as ex:
+            self.report({'ERROR'}, f"Couldn't save {path}: {ex}")
+            return {'CANCELLED'}
+        context.scene.cadm.last_export = str(path)
+        note = " (parts overlapped from above, so they're laid out side by side)" if spread else ""
+        cmd = orca_command()
+        if cmd is None:
+            self.report({'WARNING'}, f"Saved {path}. Orca Slicer wasn't found: set where it is in "
+                                     "Preferences > Add-ons > CAD Mode")
+            return {'FINISHED'}
+        if slicer.sandbox_blocks(cmd, path):
+            self.report({'WARNING'}, f"Saved {path}, but the Flatpak Orca Slicer can't read that folder. "
+                                     "Pick an export folder inside your home folder in the CAD Mode preferences")
+            return {'FINISHED'}
+        try:
+            slicer.launch(cmd, path)
+        except OSError as ex:
+            self.report({'WARNING'}, f"Saved {path}, but Orca Slicer didn't start: {ex}")
+            return {'FINISHED'}
+        n = len(meshes)
+        self.report({'INFO'}, f"Opening {n} part{'s' if n != 1 else ''} in Orca Slicer: {path}{note}")
+        return {'FINISHED'}
+
+
+class CADM_OT_export_3mf(Operator, ExportHelper):
+    bl_idname = "cadm.export_3mf"
+    bl_label = "Export 3MF for Printing"
+    bl_description = ("Export the selected parts (or all printable parts) as one 3MF in millimetres, "
+                      "each part its own object. Orca Slicer, Bambu Studio, PrusaSlicer and Cura read it")
+    filename_ext = ".3mf"
+
+    filter_glob: StringProperty(default="*.3mf", options={'HIDDEN'})
+
+    def execute(self, context):
+        _parts, meshes = _print_meshes(self, context)
+        if not meshes:
+            return {'CANCELLED'}
+        try:
+            spread = slicer.write_3mf(self.filepath, meshes, _addon_version())
+        except OSError as ex:
+            self.report({'ERROR'}, f"Couldn't save {self.filepath}: {ex}")
+            return {'CANCELLED'}
+        note = " (overlapping parts laid out side by side)" if spread else ""
+        self.report({'INFO'}, f"Exported {len(meshes)} part(s) to {self.filepath}{note}")
+        return {'FINISHED'}
+
+
 class CADM_OT_set_units_mm(Operator):
     bl_idname = "cadm.set_units_mm"
     bl_label = "Use Millimetres (1 unit = 1 mm)"
@@ -697,7 +803,7 @@ classes = (CADM_OT_add_feature, CADM_OT_add_primitive, CADM_OT_hole, CADM_OT_reg
            CADM_OT_feature_delete, CADM_OT_feature_edit, CADM_OT_feature_click, CADM_OT_regions_auto,
            CADM_OT_quick_feature, CADM_OT_select_part_feature, CADM_OT_rollback,
            CADM_OT_toggle_ref,
-           CADM_OT_bool_from_selection, CADM_OT_clear_picks, CADM_OT_mass_props, CADM_OT_export_stl,
+           CADM_OT_bool_from_selection, CADM_OT_clear_picks, CADM_OT_mass_props, CADM_OT_export_stl, CADM_OT_open_in_orca, CADM_OT_export_3mf,
            CADM_OT_set_units_mm, CADM_OT_calc_common, CADM_OT_save_custom_printer, CADM_OT_remove_custom_printer)
 
 

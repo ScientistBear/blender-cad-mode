@@ -639,6 +639,230 @@ def stl_export_in_mm():
     assert all(close(a, b, rel=1e-4) for a, b in zip(size, (30, 20, 10))), size
 
 
+def read_3mf(path):
+    import xml.etree.ElementTree as ET
+    import zipfile
+    M = '{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}'
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        root = ET.fromstring(z.read("3D/3dmodel.model"))
+    objs = {}
+    for o in root.iter(M + 'object'):
+        vs = [(float(v.get('x')), float(v.get('y')), float(v.get('z'))) for v in o.iter(M + 'vertex')]
+        ts = [(int(t.get('v1')), int(t.get('v2')), int(t.get('v3'))) for t in o.iter(M + 'triangle')]
+        objs[o.get('id')] = (o.get('name'), vs, ts)
+    items = []
+    for it in root.iter(M + 'item'):
+        tr = [float(t) for t in it.get('transform').split()]
+        assert tr[:9] == [1, 0, 0, 0, 1, 0, 0, 0, 1], tr
+        name, vs, ts = objs[it.get('objectid')]
+        assert all(0 <= i < len(vs) for t in ts for i in t), name
+        items.append((name, [(x + tr[9], y + tr[10], z + tr[11]) for x, y, z in vs], ts))
+    app = [m.text for m in root.iter(M + 'metadata') if m.get('name') == 'Application']
+    return root.get('unit'), names, app, items
+
+
+def signed_volume(vs, ts):
+    v = 0.0
+    for a, b, c in ts:
+        (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = vs[a], vs[b], vs[c]
+        v += (x1 * (y2 * z3 - y3 * z2) - x2 * (y1 * z3 - y3 * z1) + x3 * (y1 * z2 - y2 * z1)) / 6.0
+    return v
+
+
+def bounds3(vs):
+    return [min(v[k] for v in vs) for k in range(3)], [max(v[k] for v in vs) for k in range(3)]
+
+
+@test
+def export_3mf_parts_in_mm():
+    s = fresh()
+    box(s, (30, 20, 10))
+    feat(s, 'PRIMITIVE', prim='CYLINDER', radius=8.0, height=25.0, location=(50, 0, 0), operation='NEW')
+    build(s)
+    cyl_vol = vol([o for o in parts(s) if o.name == "Part 2"][0])[0]
+    path = os.path.join(tempfile.mkdtemp(), "two.3mf")
+    assert bpy.ops.cadm.export_3mf(filepath=path) == {'FINISHED'}
+    unit, names, app, items = read_3mf(path)
+    assert unit == "millimeter" and {"[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model"} <= names
+    assert app and app[0].startswith("CAD Mode for Blender"), app
+    got = {n: (vs, ts) for n, vs, ts in items}
+    assert set(got) == {"Part 1", "Part 2"}, got.keys()
+    (lo1, hi1), (lo2, hi2) = bounds3(got["Part 1"][0]), bounds3(got["Part 2"][0])
+    size = [hi1[k] - lo1[k] for k in range(3)]
+    assert all(close(a, b, rel=1e-4) for a, b in zip(size, (30, 20, 10))), size
+    assert close(signed_volume(*got["Part 1"]), 6000, rel=1e-4), signed_volume(*got["Part 1"])
+    assert close(signed_volume(*got["Part 2"]), cyl_vol, rel=1e-4), (signed_volume(*got["Part 2"]), cyl_vol)
+    assert abs(lo1[2]) < 1e-3 and abs(lo2[2]) < 1e-3, (lo1, lo2)           # on the plate
+    gap = ((lo2[0] + hi2[0]) - (lo1[0] + hi1[0])) / 2
+    assert close(gap, 50, rel=1e-4), gap                                    # layout kept
+    mid = ((min(lo1[0], lo2[0]) + max(hi1[0], hi2[0])) / 2, (min(lo1[1], lo2[1]) + max(hi1[1], hi2[1])) / 2)
+    assert abs(mid[0]) < 1e-3 and abs(mid[1]) < 1e-3, mid                   # centred
+    # a centimetre scene still exports millimetres
+    s = fresh()
+    s.unit_settings.scale_length, s.unit_settings.length_unit = 0.01, 'CENTIMETERS'
+    box(s, (3, 2, 1))
+    build(s)
+    assert bpy.ops.cadm.export_3mf(filepath=path) == {'FINISHED'}
+    lo, hi = bounds3(read_3mf(path)[3][0][1])
+    assert all(close(hi[k] - lo[k], v, rel=1e-4) for k, v in enumerate((30, 20, 10))), (lo, hi)
+
+
+@test
+def export_3mf_spreads_overlaps_and_mirrors():
+    from cad_mode import slicer
+    s = fresh()
+    box(s, (20, 20, 10))
+    box(s, (10, 10, 30), loc=(0, 0, 0))
+    build(s)
+    assert len(parts(s)) == 2
+    ob = parts(s)[1]
+    ob.scale.x = -1.0                         # mirrored part
+    bpy.context.view_layer.update()
+    path = os.path.join(tempfile.mkdtemp(), "stack.3mf")
+    assert bpy.ops.cadm.export_3mf(filepath=path) == {'FINISHED'}
+    items = read_3mf(path)[3]
+    for name, vs, ts in items:
+        assert signed_volume(vs, ts) > 0, (name, signed_volume(vs, ts))   # normals point out
+    (lo1, hi1), (lo2, hi2) = bounds3(items[0][1]), bounds3(items[1][1])
+    apart = max(lo2[0] - hi1[0], lo1[0] - hi2[0], lo2[1] - hi1[1], lo1[1] - hi2[1])
+    assert apart >= slicer.GAP_MM - 1e-3, (lo1, hi1, lo2, hi2)
+    # many parts wrap into rows and stay apart
+    boxes = [((0, 0, 0), (60, 40, 10))] * 7
+    centres, spread = slicer.plate_layout(boxes)
+    assert spread and len({round(c[1], 3) for c in centres}) > 1, centres
+    for i in range(7):
+        for j in range(i + 1, 7):
+            (ax, ay), (bx, by) = centres[i], centres[j]
+            assert abs(ax - bx) >= 60 + 4.99 or abs(ay - by) >= 40 + 4.99, (centres[i], centres[j])
+
+
+@test
+def open_in_orca_flow():
+    import zipfile
+    from cad_mode import ops as cops, slicer
+    s = fresh()
+    box(s, (30, 20, 10))
+    build(s)
+    d = tempfile.mkdtemp()
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(d, "bracket.blend"))
+    calls = []
+    real_cmd, real_launch = cops.orca_command, slicer.launch
+    try:
+        cops.orca_command = lambda: ["orca-test"]
+        slicer.launch = lambda cmd, p: calls.append((cmd, str(p)))
+        assert bpy.ops.cadm.open_in_orca() == {'FINISHED'}
+        first = os.path.join(d, "bracket.3mf")
+        assert calls == [(["orca-test"], first)], calls
+        assert slicer.is_ours(first) and s.cadm.last_export == first
+        assert bpy.ops.cadm.open_in_orca() == {'FINISHED'}
+        assert calls[-1][1] == first, calls                      # our own file is reused
+        # an Orca project saved over it is never replaced
+        with zipfile.ZipFile(first, "w") as z:
+            z.writestr("3D/3dmodel.model", '<model><metadata name="Application">OrcaSlicer-2.5.4</metadata></model>')
+        before = open(first, "rb").read()
+        assert bpy.ops.cadm.open_in_orca() == {'FINISHED'}
+        assert calls[-1][1] == os.path.join(d, "bracket-2.3mf"), calls
+        assert open(first, "rb").read() == before
+        # Orca missing or failing: the 3MF is still saved
+        cops.orca_command = lambda: None
+        os.remove(os.path.join(d, "bracket-2.3mf"))
+        n = len(calls)
+        assert bpy.ops.cadm.open_in_orca() == {'FINISHED'} and len(calls) == n
+        assert os.path.exists(os.path.join(d, "bracket-2.3mf"))
+        cops.orca_command = lambda: ["orca-test"]
+
+        def boom(cmd, p):
+            raise OSError("no such program")
+        slicer.launch = boom
+        assert bpy.ops.cadm.open_in_orca() == {'FINISHED'}
+    finally:
+        cops.orca_command, slicer.launch = real_cmd, real_launch
+    home = os.path.expanduser("~")
+    assert slicer.sandbox_blocks(["flatpak", "run", "x"], "/tmp/x.3mf")
+    assert not slicer.sandbox_blocks(["flatpak", "run", "x"], os.path.join(home, "x.3mf"))
+    assert not slicer.sandbox_blocks(["/usr/bin/orca-slicer"], "/tmp/x.3mf")
+    assert slicer.export_path(d, 'a/b:c').name == "a_b_c.3mf"
+
+
+@test
+def launch_detaches():
+    import time
+    from cad_mode import slicer
+    d = tempfile.mkdtemp()
+    out = os.path.join(d, "started.txt")
+    script = os.path.join(d, "fake-orca.sh")
+    with open(script, "w") as f:
+        f.write('#!/bin/sh\necho "$1 LD_PRELOAD=${LD_PRELOAD-unset}" > "%s"\n' % out)
+    os.chmod(script, 0o755)
+    os.environ["LD_PRELOAD"] = ""
+    try:
+        slicer.launch([script], os.path.join(d, "a b.3mf")).wait(10)
+    finally:
+        os.environ.pop("LD_PRELOAD", None)
+    for _ in range(50):
+        if os.path.exists(out):
+            break
+        time.sleep(0.1)
+    got = open(out).read().strip()
+    assert got == os.path.join(d, "a b.3mf") + " LD_PRELOAD=unset", got
+    pre, inner = slicer._split_prefix(["flatpak-spawn", "--host", "flatpak", "run", "x"])
+    assert pre == ["flatpak-spawn", "--host"] and inner == ["flatpak", "run", "x"]
+
+
+@test
+def find_orca_locations():
+    import types
+    from pathlib import Path
+    from cad_mode import slicer
+    d = Path(tempfile.mkdtemp())
+    saved = (slicer.shutil.which, slicer._flatpak_installed, slicer._host_prefix, slicer._probe_host, slicer.sys,
+             os.environ.get("HOME"), os.environ.get("ProgramFiles"))
+    try:
+        os.environ["HOME"] = str(d)
+        slicer.shutil.which = lambda n: None
+        slicer._flatpak_installed = lambda i: False
+        slicer._host_prefix = lambda: None
+        assert slicer.find_orca() is None
+        (d / "Applications").mkdir()
+        app = d / "Applications" / "OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.4.AppImage"
+        app.write_text("")
+        assert slicer.find_orca() == [str(app)]
+        app.unlink()
+        slicer._flatpak_installed = lambda i: i == "com.orcaslicer.OrcaSlicer"
+        assert slicer.find_orca() == ["flatpak", "run", "com.orcaslicer.OrcaSlicer"]
+        assert "Flatpak" in slicer.describe(slicer.find_orca())
+        # Blender inside Steam's runtime or a Flatpak: Orca is looked up on the real system
+        slicer._host_prefix = lambda: ["flatpak-spawn", "--host"]
+        slicer._probe_host = lambda pre: pre + ["flatpak", "run", "com.orcaslicer.OrcaSlicer"]
+        cmd = slicer.find_orca()
+        assert cmd == ["flatpak-spawn", "--host", "flatpak", "run", "com.orcaslicer.OrcaSlicer"], cmd
+        assert "outside" in slicer.describe(cmd)
+        slicer._probe_host = lambda pre: None
+        assert slicer.find_orca() is None
+        slicer._host_prefix = lambda: None
+        exe = d / "custom-orca"
+        exe.write_text("")
+        assert slicer.find_orca(str(exe)) == [str(exe)]
+        assert slicer.find_orca(str(d / "missing")) is None
+        slicer.sys = types.SimpleNamespace(platform="win32")
+        os.environ["ProgramFiles"] = str(d / "PF")
+        win = d / "PF" / "OrcaSlicer" / "orca-slicer.exe"
+        win.parent.mkdir(parents=True)
+        win.write_text("")
+        assert slicer.find_orca() == [str(win)], slicer.find_orca()
+        slicer.sys = types.SimpleNamespace(platform="darwin")
+        assert slicer.find_orca() is None
+    finally:
+        (slicer.shutil.which, slicer._flatpak_installed, slicer._host_prefix, slicer._probe_host,
+         slicer.sys) = saved[:5]
+        for k, v in (("HOME", saved[5]), ("ProgramFiles", saved[6])):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 @test
 def mass_properties():
     s = fresh()

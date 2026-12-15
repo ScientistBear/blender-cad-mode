@@ -309,15 +309,29 @@ def _draw_feature(context, sc):
     items = _feature_faces(context.scene, f.uid)
     if not items:
         return
+    pull = _toward_eye(context.region_data)
     gpu.state.depth_test_set('LESS_EQUAL')
     for name, co in items:
         ob = bpy.data.objects.get(name)
         if ob is None or not ob.visible_get():
             continue
         with gpu.matrix.push_pop():
-            gpu.matrix.multiply_matrix(ob.matrix_world)
+            gpu.matrix.multiply_matrix(pull @ ob.matrix_world)
             _tris(co, COL['feature_hi'])
     gpu.state.depth_test_set('NONE')
+
+
+def _toward_eye(rv3d, frac=1e-3):
+    """A world-space matrix that moves geometry a little toward the viewer without moving
+    it on screen, so a tint drawn on top of a surface wins the depth test at any zoom."""
+    if rv3d is None:
+        return Matrix.Identity(4)
+    inv = rv3d.view_matrix.inverted()
+    if rv3d.is_perspective:
+        eye = inv.translation
+        return Matrix.Translation(eye) @ Matrix.Scale(1.0 - frac, 4) @ Matrix.Translation(-eye)
+    toward = inv.col[2].xyz.normalized()
+    return Matrix.Translation(toward * rv3d.view_distance * 2.0 * frac)
 
 
 def _draw_edges(context, xray):
