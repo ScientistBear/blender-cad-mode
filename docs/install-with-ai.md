@@ -26,6 +26,8 @@ Use PowerShell. Work through these steps in order and tell me what you find at e
    $asset = $rel.assets | Where-Object name -like "cad_mode-*.zip" | Select-Object -First 1
    $zip = Join-Path $env:USERPROFILE "Downloads\$($asset.name)"
    Invoke-WebRequest $asset.browser_download_url -OutFile $zip
+   (If Windows PowerShell 5.1 fails with an SSL/TLS error, run
+   [Net.ServicePointManager]::SecurityProtocol = 'Tls12' and try again.)
    If $asset.digest is set (it looks like "sha256:..."), check the download and stop if it says False:
    ($asset.digest -replace '^sha256:', '') -eq (Get-FileHash $zip -Algorithm SHA256).Hash
 
@@ -47,7 +49,13 @@ Use PowerShell. Work through these steps in order and tell me what you find at e
    print("CADM_VERSION", addon_utils.module_bl_info(m).get("version") if m else None)
    Then run: & <blender.exe> -b --python "$env:TEMP\cadm_check.py"
    CADM_VERSION should be a version like (1, 2, 0), and my other add-ons should still be in the list.
-   Delete cadm_check.py afterwards.
+   If CADM_VERSION is None, the files are installed but the add-on isn't switched on. That happens when Blender
+   has never saved preferences. Write this to "$env:TEMP\cadm_enable.py":
+   import bpy
+   print("CADM_ENABLE", bpy.ops.preferences.addon_enable(module="bl_ext.user_default.cad_mode"))
+   print("CADM_SAVE", bpy.ops.wm.save_userpref())
+   Run & <blender.exe> -b --python "$env:TEMP\cadm_enable.py", then run the check again.
+   Delete both scripts afterwards.
 
 7. Tell me how to start it: open Blender, and in the 3D View header open the mode menu
    (where it says Object Mode) and pick "CAD Mode", right under Edit Mode. Ctrl+Alt+C also toggles it.
@@ -57,7 +65,7 @@ tell me the error, then walk me through installing it by hand. Open Blender and 
 Downloads into the Blender window. Or use Edit > Preferences > Get Extensions > the small down-arrow at the
 top right > Install from Disk..., and pick the zip.
 
-Don't change any other Blender settings, and don't delete anything apart from the check script.
+Don't change any other Blender settings, and don't delete anything apart from the scripts you wrote.
 ````
 
 To update CAD Mode later, give the assistant the same prompt again: it installs the newest release over the old one.
