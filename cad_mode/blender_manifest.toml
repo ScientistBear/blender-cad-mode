@@ -1,0 +1,20 @@
+schema_version = "1.0.0"
+
+id = "cad_mode"
+version = "1.2.0"
+name = "CAD Mode"
+tagline = "Onshape-style CAD mode: screw holes and 3D-print fit checks"
+maintainer = "CAD Mode Authors"
+type = "add-on"
+
+tags = ["Modeling", "Mesh", "3D View"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Export STL files for 3D printing"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "/*.zip", "*.pyc"]
